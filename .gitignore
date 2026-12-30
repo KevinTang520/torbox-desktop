@@ -1,0 +1,27 @@
+node_modules/
+dist/
+target/
+*.local
+.env*
+config.local.*
+secrets/
+*.key
+*.pem
+src-tauri/gen/
+
+
+/TorBox Desktop.exe
+/TorBox Desktop.exe.*.tmp
+*.pfx
+*.p12
+/openapi.json
+settings.json
+torbox-install.id
+*.log
+*.exe
+*.msi
+*.pdb
+
+/src-tauri/icons/*
+!/src-tauri/icons/icon.png
+!/src-tauri/icons/icon.ico

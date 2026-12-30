@@ -1,0 +1,147 @@
+use keyring::{Entry, Error};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File},
+    os::windows::io::AsRawHandle,
+    path::Path,
+};
+use windows_sys::Win32::{
+    Security::Credentials::{
+        CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
+    },
+    Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION},
+};
+use zeroize::Zeroizing;
+
+const SERVICE: &str = "app.local.torboxdesktop";
+#[derive(Serialize, Deserialize)]
+struct Binding {
+    installation: String,
+    value: String,
+}
+
+fn identity(path: &Path) -> Result<String, String> {
+    let fail = "Cannot identify this executable.";
+    let file = File::open(path).map_err(|_| fail)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // The handle stays open throughout the native call.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(fail.into());
+    }
+    let marker = path.with_file_name("torbox-install.id");
+    let install = match fs::read_to_string(marker) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return Err("Cannot read the installation identifier.".into()),
+    };
+    Ok(format!(
+        "{:x}-{:x}-{:x}-{:x}-{:x}-{:x}-{:x}-{}",
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+        info.ftCreationTime.dwHighDateTime,
+        info.ftCreationTime.dwLowDateTime,
+        info.ftLastWriteTime.dwHighDateTime,
+        info.ftLastWriteTime.dwLowDateTime,
+        install
+    ))
+}
+fn current() -> Result<String, String> {
+    identity(&std::env::current_exe().map_err(|_| "Cannot locate executable.")?)
+}
+fn entry(service: &str) -> Result<Entry, String> {
+    Entry::new(service, "api").map_err(|_| "Windows Credential Manager unavailable.".into())
+}
+fn read(service: &str, installation: &str) -> Result<Option<String>, String> {
+    let bytes = match entry(service)?.get_secret() {
+        Ok(b) => Zeroizing::new(b),
+        Err(Error::NoEntry) => return Ok(None),
+        Err(_) => return Err("Cannot read Windows credential.".into()),
+    };
+    // Legacy, unbound records must never authorize a new installation.
+    let record: Option<Binding> = serde_json::from_slice(&bytes).ok();
+    Ok(record
+        .filter(|r| r.installation == installation)
+        .map(|r| r.value))
+}
+fn save(service: &str, installation: String, value: String) -> Result<(), String> {
+    let mut target: Vec<u16> = format!("api.{service}").encode_utf16().chain([0]).collect();
+    let mut blob = Zeroizing::new(
+        serde_json::to_vec(&Binding {
+            installation,
+            value,
+        })
+        .map_err(|_| "Cannot encode credential.")?,
+    );
+    let credential = CREDENTIALW {
+        Type: CRED_TYPE_GENERIC,
+        TargetName: target.as_mut_ptr(),
+        CredentialBlob: blob.as_mut_ptr(),
+        CredentialBlobSize: blob.len() as u32,
+        Persist: CRED_PERSIST_LOCAL_MACHINE,
+        ..Default::default()
+    };
+    // The target and blob buffers remain live for the synchronous write.
+    if unsafe { CredWriteW(&credential, 0) } == 0 {
+        return Err("Cannot save local Windows credential.".into());
+    }
+    Ok(())
+}
+pub fn key() -> Result<String, String> {
+    read(SERVICE, &current()?)?.ok_or("NO_KEY".into())
+}
+#[tauri::command]
+pub fn has_key() -> Result<bool, String> {
+    Ok(read(SERVICE, &current()?)?.is_some())
+}
+pub fn validate(value: &str) -> Result<(), String> {
+    let value = value.trim();
+    if value.is_empty() || value.len() > 1024 || !value.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("Enter a valid API key.".into());
+    }
+    Ok(())
+}
+pub fn save_verified(value: &str) -> Result<(), String> {
+    save(SERVICE, current()?, value.to_owned())
+}
+#[tauri::command]
+pub fn disconnect() -> Result<(), String> {
+    match entry(SERVICE)?.delete_credential() {
+        Ok(()) | Err(Error::NoEntry) => Ok(()),
+        Err(_) => Err("Cannot remove local credential.".into()),
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn credential_survives_process_restart() {
+        const MARKER: &str = "TORBOX_DISPOSABLE_TEST_SCOPE";
+        if let Ok(scope) = std::env::var(MARKER) {
+            assert!(scope.starts_with("torbox.disposable."));
+            assert!(read(&scope, &current().unwrap()).unwrap().as_deref() == Some(scope.as_str()));
+            assert!(read(&scope, "another-install").unwrap().is_none());
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let scope = format!(
+            "torbox.disposable.{}",
+            tmp.path().file_name().unwrap().to_string_lossy()
+        );
+        let file = tmp.path().join("first");
+        fs::write(&file, b"test").unwrap();
+        let copy = tmp.path().join("second");
+        fs::copy(&file, &copy).unwrap();
+        assert_ne!(identity(&file).unwrap(), identity(&copy).unwrap());
+        save(&scope, current().unwrap(), scope.clone()).unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "credentials::tests::credential_survives_process_restart",
+            ])
+            .env(MARKER, &scope)
+            .status();
+        entry(&scope).unwrap().delete_credential().unwrap();
+        assert!(result.unwrap().success());
+    }
+}
