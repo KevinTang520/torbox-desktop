@@ -18,6 +18,14 @@ const SERVICE: &str = "app.local.torboxdesktop";
 struct Binding {
     installation: String,
     value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending: Option<Transition>,
+}
+#[derive(Serialize, Deserialize)]
+struct Transition {
+    path_hash: String,
+    executable_hash: String,
+    expires: u64,
 }
 
 fn identity(path: &Path) -> Result<String, String> {
@@ -52,7 +60,7 @@ fn current() -> Result<String, String> {
 fn entry(service: &str) -> Result<Entry, String> {
     Entry::new(service, "api").map_err(|_| "Windows Credential Manager unavailable.".into())
 }
-fn read(service: &str, installation: &str) -> Result<Option<String>, String> {
+fn record(service: &str) -> Result<Option<Binding>, String> {
     let bytes = match entry(service)?.get_secret() {
         Ok(b) => Zeroizing::new(b),
         Err(Error::NoEntry) => return Ok(None),
@@ -60,19 +68,27 @@ fn read(service: &str, installation: &str) -> Result<Option<String>, String> {
     };
     // Legacy, unbound records must never authorize a new installation.
     let record: Option<Binding> = serde_json::from_slice(&bytes).ok();
-    Ok(record
+    Ok(record)
+}
+fn read(service: &str, installation: &str) -> Result<Option<String>, String> {
+    Ok(record(service)?
         .filter(|r| r.installation == installation)
         .map(|r| r.value))
 }
 fn save(service: &str, installation: String, value: String) -> Result<(), String> {
-    let mut target: Vec<u16> = format!("api.{service}").encode_utf16().chain([0]).collect();
-    let mut blob = Zeroizing::new(
-        serde_json::to_vec(&Binding {
+    write_binding(
+        service,
+        Binding {
             installation,
             value,
-        })
-        .map_err(|_| "Cannot encode credential.")?,
-    );
+            pending: None,
+        },
+    )
+}
+fn write_binding(service: &str, binding: Binding) -> Result<(), String> {
+    let mut target: Vec<u16> = format!("api.{service}").encode_utf16().chain([0]).collect();
+    let mut blob =
+        Zeroizing::new(serde_json::to_vec(&binding).map_err(|_| "Cannot encode credential.")?);
     let credential = CREDENTIALW {
         Type: CRED_TYPE_GENERIC,
         TargetName: target.as_mut_ptr(),
@@ -86,6 +102,50 @@ fn save(service: &str, installation: String, value: String) -> Result<(), String
         return Err("Cannot save local Windows credential.".into());
     }
     Ok(())
+}
+fn path_hash(path: &Path) -> Result<String, String> {
+    let canonical = path
+        .canonicalize()
+        .map_err(|_| "Cannot resolve application path.")?;
+    Ok(crate::updates::sha256(
+        canonical.to_string_lossy().as_bytes(),
+    ))
+}
+pub fn prepare_update(path: &Path, hash: &str) -> Result<(), String> {
+    let Some(mut saved) = record(SERVICE)? else {
+        return Ok(());
+    };
+    if saved.installation != identity(path)? {
+        return Ok(());
+    }
+    saved.pending = Some(Transition {
+        path_hash: path_hash(path)?,
+        executable_hash: hash.into(),
+        expires: crate::rate_limit::now() + 1800,
+    });
+    write_binding(SERVICE, saved)
+}
+fn resume(service: &str, path: &Path) -> Result<(), String> {
+    let Some(mut saved) = record(service)? else {
+        return Ok(());
+    };
+    let Some(next) = saved.pending.take() else {
+        return Ok(());
+    };
+    if next.expires < crate::rate_limit::now() || next.path_hash != path_hash(path)? {
+        return Ok(());
+    }
+    let data = fs::read(path).map_err(|_| "Cannot verify the updated program.")?;
+    if next.executable_hash != crate::updates::sha256(&data) {
+        return Ok(());
+    }
+    save(service, identity(path)?, saved.value)
+}
+pub fn finish_update() -> Result<(), String> {
+    resume(
+        SERVICE,
+        &std::env::current_exe().map_err(|_| "Cannot locate executable.")?,
+    )
 }
 pub fn key() -> Result<String, String> {
     read(SERVICE, &current()?)?.ok_or("NO_KEY".into())
@@ -114,6 +174,39 @@ pub fn disconnect() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn migration_requires_both_expected_path_and_verified_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("client.exe");
+        let other = dir.path().join("copy.exe");
+        fs::write(&exe, b"before").unwrap();
+        fs::write(&other, b"after").unwrap();
+        let scope = format!(
+            "torbox.disposable.{}",
+            dir.path().file_name().unwrap().to_string_lossy()
+        );
+        write_binding(
+            &scope,
+            Binding {
+                installation: "old".into(),
+                value: scope.clone(),
+                pending: Some(Transition {
+                    path_hash: path_hash(&exe).unwrap(),
+                    executable_hash: crate::updates::sha256(b"after"),
+                    expires: crate::rate_limit::now() + 60,
+                }),
+            },
+        )
+        .unwrap();
+        resume(&scope, &other).unwrap();
+        resume(&scope, &exe).unwrap();
+        assert!(read(&scope, "old").unwrap().is_some());
+        fs::write(&exe, b"after").unwrap();
+        resume(&scope, &exe).unwrap();
+        assert!(read(&scope, &identity(&exe).unwrap()).unwrap().is_some());
+        assert!(record(&scope).unwrap().unwrap().pending.is_none());
+        entry(&scope).unwrap().delete_credential().unwrap();
+    }
     #[test]
     fn credential_survives_process_restart() {
         const MARKER: &str = "TORBOX_DISPOSABLE_TEST_SCOPE";

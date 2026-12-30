@@ -70,7 +70,15 @@ export function Library({
     [working, setWorking] = useState(false),
     [note, setNote] = useState(""),
     [failure, setFailure] = useState("");
+  const [fileSearch, setFileSearch] = useState("");
   const task = rows.find((t) => token(t) === selected);
+  const files = (task?.files ?? []).filter(
+    (file) =>
+      file &&
+      [file.name, file.short_name].some((name) =>
+        (name ?? "").toLowerCase().includes(fileSearch.trim().toLowerCase()),
+      ),
+  );
   const states = Array.from(new Set(rows.map(status))).sort();
   const filtered = rows
     .filter(
@@ -237,6 +245,7 @@ export function Library({
               key={t.id == null ? i : token(t)}
               disabled={t.id == null}
               onClick={() => {
+                setFileSearch("");
                 select(token(t));
                 setRemove(false);
                 setFailure("");
@@ -253,7 +262,19 @@ export function Library({
                 </small>
               </span>
               <span>
-                <em>{status(t)}</em>
+                <em
+                  className={
+                    downloading(t)
+                      ? "running"
+                      : t.download_finished
+                        ? "complete"
+                        : t.queued
+                          ? "queued"
+                          : ""
+                  }
+                >
+                  {status(t)}
+                </em>
                 {t.cached === true && <small className="cached">Cached</small>}
               </span>
               <span className="progress">
@@ -315,6 +336,22 @@ export function Library({
                     Size <b>{bytes(task.size)}</b>
                   </span>
                   <span>
+                    Speed{" "}
+                    <b>
+                      {task.download_speed == null
+                        ? "—"
+                        : bytes(task.download_speed) + "/s"}
+                    </b>
+                  </span>
+                  <span>
+                    Progress{" "}
+                    <b>
+                      {task.progress == null
+                        ? "—"
+                        : Math.round(task.progress * 100) + "%"}
+                    </b>
+                  </span>
+                  <span>
                     ETA <b>{eta(task.eta)}</b>
                   </span>
                 </div>
@@ -322,9 +359,22 @@ export function Library({
                   <>
                     <h4>Archive</h4>
                     {buttons(task, null)}
-                    <h4>Files</h4>
-                    {task.files?.some(Boolean) ? (
-                      task.files.map(
+                    <h4>
+                      Files {task.files?.length ? "· " + files.length : ""}
+                    </h4>
+                    {(task.files?.length ?? 0) > 1 && (
+                      <label className="search file-search">
+                        <Search size={15} />
+                        <input
+                          aria-label="Search files"
+                          placeholder="Search files"
+                          value={fileSearch}
+                          onChange={(e) => setFileSearch(e.target.value)}
+                        />
+                      </label>
+                    )}
+                    {files.length ? (
+                      files.map(
                         (f, i) =>
                           f && (
                             <div className="file" key={i}>
@@ -340,7 +390,11 @@ export function Library({
                           ),
                       )
                     ) : (
-                      <p>File metadata is not available yet.</p>
+                      <p>
+                        {fileSearch
+                          ? "No matching files."
+                          : "File metadata is not available yet."}
+                      </p>
                     )}
                   </>
                 )}

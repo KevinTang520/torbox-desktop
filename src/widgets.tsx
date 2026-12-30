@@ -7,7 +7,7 @@ export function Modal({
   wide = false,
 }: {
   title: string;
-  close: () => void;
+  close?: () => void;
   children: ReactNode;
   wide?: boolean;
 }) {
@@ -23,14 +23,16 @@ export function Modal({
       className={wide ? "wide" : ""}
       onCancel={(e) => {
         e.preventDefault();
-        close();
+        close?.();
       }}
     >
       <header>
         <h2>{title}</h2>
-        <button className="icon" aria-label="Close dialog" onClick={close}>
-          <X size={16} />
-        </button>
+        {close && (
+          <button className="icon" aria-label="Close dialog" onClick={close}>
+            <X size={16} />
+          </button>
+        )}
       </header>
       {children}
     </dialog>

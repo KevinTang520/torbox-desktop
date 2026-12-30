@@ -4,12 +4,15 @@ mod credentials;
 mod launcher;
 mod models;
 mod rate_limit;
+mod shortcut;
 mod source;
+mod updates;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager, Window, WindowEvent,
 };
+pub use updates::prepare_local_release;
 
 fn is_shown(window: &Window) -> tauri::Result<bool> {
     Ok(window.is_visible()? && !window.is_minimized()?)
@@ -51,6 +54,9 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .invoke_handler(tauri::generate_handler![
             window_visible,
+            updates::check_updates,
+            updates::install_update,
+            shortcut::desktop_shortcut,
             config::preferences,
             config::save_preferences,
             credentials::has_key,
@@ -70,6 +76,9 @@ pub fn run() {
         .setup(|app| {
             app.manage(config::Config::load(app.path().app_config_dir()?)?);
             app.manage(api::Api::new()?);
+            app.manage(updates::Updates::new()?);
+            let _ = credentials::finish_update();
+            shortcut::first_run(app.handle());
             let open = MenuItem::with_id(app, "open", "Open", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &quit])?;

@@ -44,6 +44,33 @@ if (
       a === "-t",
   )
 ) {
+  if (process.env.TORBOX_SIGN_RELEASE === "1") {
+    if (args.includes("--no-bundle"))
+      throw new Error("A signed release needs both artifacts.");
+    const steps = [
+      ["powershell.exe", ["-NoProfile", "-File", "scripts/sign-update.ps1"]],
+      [
+        "cargo",
+        [
+          "run",
+          "--locked",
+          "--manifest-path",
+          "src-tauri/Cargo.toml",
+          "--example",
+          "prepare_release",
+        ],
+      ],
+    ];
+    for (const [program, params] of steps) {
+      const step = spawnSync(program, params, {
+        cwd: root,
+        stdio: "inherit",
+        windowsHide: true,
+      });
+      if (step.error) throw step.error;
+      if (step.status !== 0) process.exit(step.status ?? 1);
+    }
+  }
   const dest = path.join(root, "TorBox Desktop.exe"),
     tmp = dest + "." + randomUUID() + ".tmp";
   try {

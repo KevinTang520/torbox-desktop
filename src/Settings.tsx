@@ -8,6 +8,7 @@ import {
   type Account,
   type Usage,
 } from "./api";
+import { Updates } from "./Updates";
 import { bytes } from "./widgets";
 export function Settings({
   initial,
@@ -80,6 +81,11 @@ export function Settings({
   }
   return (
     <div className="settings">
+      <Updates
+        dirty={
+          busy || !!secret || JSON.stringify(initial) !== JSON.stringify(d)
+        }
+      />
       {(error || note) && (
         <p className={error ? "error" : "notice"} role="status">
           {error || note}
@@ -225,24 +231,47 @@ export function Settings({
           </label>
         ))}
       </section>
-      <button
-        className="primary"
-        disabled={
-          busy ||
-          !Number.isInteger(d.interval) ||
-          d.interval < 5 ||
-          d.interval > 3600
-        }
-        onClick={() =>
-          act(async () => {
-            await api.savePreferences(d);
-            saved(d);
-            setNote("Preferences saved.");
-          })
-        }
-      >
-        Save Preferences
-      </button>
+      <div className="save-bar">
+        <button
+          className="primary"
+          disabled={
+            busy ||
+            !Number.isInteger(d.interval) ||
+            d.interval < 5 ||
+            d.interval > 3600
+          }
+          onClick={() =>
+            act(async () => {
+              await api.savePreferences(d);
+              saved(d);
+              setNote("Preferences saved.");
+            })
+          }
+        >
+          Save Preferences
+        </button>
+        <button
+          disabled={busy || JSON.stringify(d) === JSON.stringify(initial)}
+          onClick={() => {
+            setD(initial);
+            setNote("");
+            setError("");
+          }}
+        >
+          Discard
+        </button>
+        {d.interval < 5 ||
+        d.interval > 3600 ||
+        !Number.isInteger(d.interval) ? (
+          <small>Enter a whole number from 5 to 3600.</small>
+        ) : (
+          <small>
+            {JSON.stringify(d) !== JSON.stringify(initial)
+              ? "Unsaved changes"
+              : ""}
+          </small>
+        )}
+      </div>
     </div>
   );
 }
